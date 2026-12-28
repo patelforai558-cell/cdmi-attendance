@@ -23,10 +23,15 @@ export function isPrivateIP(raw) {
   return false;
 }
 export function getClientIP(req) {
+  const trustProxy = Number(process.env.TRUST_PROXY || 0);
+  if (trustProxy > 0) {
+    // Render + Cloudflare overwrite True-Client-IP and CF-Connecting-IP at the edge,
+    // avoiding both Render's internal 10.x.x.x hop and Cloudflare's 104.x.x.x edge hop.
+    const edgeIP = normalizeIP(req.headers['true-client-ip'] || req.headers['cf-connecting-ip']);
+    if (edgeIP && validIP(edgeIP)) return edgeIP;
+  }
   const primary = normalizeIP(req.ip);
-  // If Express stopped at a private proxy hop (e.g. Render's 10.28.x.x internal LB),
-  // walk X-Forwarded-For from right to left and stop at the first public IP.
-  if (isPrivateIP(primary)) {
+  if (isPrivateIP(primary) && trustProxy > 0) {
     const xff = String(req.headers['x-forwarded-for'] || '')
       .split(',').map(normalizeIP).filter(Boolean).reverse();
     const firstPublic = xff.find(addr => validIP(addr) && !isPrivateIP(addr));
