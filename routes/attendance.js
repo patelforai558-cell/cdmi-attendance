@@ -1,0 +1,90 @@
+import { Router } from 'express';
+import * as wa from '@simplewebauthn/server';
+import { User, Credential, Attendance, Holiday } from '../models/index.js';
+import { auth, wifiOnly, fail, normalizeIP, checkBranchIP } from '../middleware/index.js';
+import { getSettings, dayKey, calculate } from '../services/attendance.js';
+import { notifyAdmins } from '../sockets/index.js';
+
+const r = Router();
+r.use(auth('employee'));
+const rpID = () => process.env.RP_ID;
+const expected = c => ({ expectedChallenge: c, expectedOrigin: process.env.CLIENT_ORIGIN, expectedRPID: rpID(), requireUserVerification: true });
+const save = (user, value, action) => User.updateOne({ _id: user._id }, { challenge: { value, action, expires: new Date(Date.now() + 120000) } });
+// Atomic read-and-delete: each challenge works once
+async function take(user, action) {
+  const old = await User.findOneAndUpdate({ _id: user._id, 'challenge.action': action }, { $unset: { challenge: 1 } });
+  if (!old || old.challenge.expires < new Date()) fail(400, 'Request expired, try again');
+  return old.challenge.value;
+}
+
+// The first passkey can be enrolled once; replacing it needs an admin reset
+r.post('/passkey/register/options', wifiOnly, async (req, res) => {
+  if (await Credential.exists({ userId: req.user._id })) fail(409, 'Already registered; ask the admin to reset it');
+  const options = await wa.generateRegistrationOptions({
+    rpName: 'Attendance', rpID: rpID(), userName: req.user.email, userID: Buffer.from(req.user.id),
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }
+  });
+  await save(req.user, options.challenge, 'register');
+  res.json(options);
+});
+r.post('/passkey/register/verify', wifiOnly, async (req, res) => {
+  const challenge = await take(req.user, 'register');
+  const out = await wa.verifyRegistrationResponse({ response: req.body, ...expected(challenge) }).catch(e => fail(400, e.message));
+  if (!out.verified) fail(400, 'Verification failed');
+  if (await Credential.exists({ userId: req.user._id })) fail(409, 'Already registered');
+  const { credential: c, credentialDeviceType, credentialBackedUp } = out.registrationInfo;
+  await Credential.create({ userId: req.user._id, credentialID: c.id, publicKey: Buffer.from(c.publicKey),
+    counter: c.counter, transports: c.transports, deviceType: credentialDeviceType, backedUp: credentialBackedUp });
+  res.json({ verified: true });
+});
+
+const action = a => ['in', 'out'].includes(a) ? a : fail(404, 'Unknown action');
+r.post('/punch/:action/options', wifiOnly, async (req, res) => {
+  const a = action(req.params.action);
+  const creds = await Credential.find({ userId: req.user._id });
+  if (!creds.length) fail(400, 'Register your passkey first');
+  const options = await wa.generateAuthenticationOptions({ rpID: rpID(), userVerification: 'required',
+    allowCredentials: creds.map(c => ({ id: c.credentialID, transports: c.transports })) });
+  await save(req.user, options.challenge, a);
+  res.json(options);
+});
+r.post('/punch/:action/verify', wifiOnly, async (req, res) => {
+  const a = action(req.params.action);
+  const challenge = await take(req.user, a);
+  const c = await Credential.findOne({ userId: req.user._id, credentialID: String(req.body.id) });
+  if (!c) fail(400, 'Unknown passkey');
+  const out = await wa.verifyAuthenticationResponse({ response: req.body, ...expected(challenge),
+    credential: { id: c.credentialID, publicKey: new Uint8Array(c.publicKey), counter: c.counter, transports: c.transports }
+  }).catch(e => fail(400, e.message));
+  if (!out.verified) fail(400, 'Verification failed');
+  await c.updateOne({ counter: out.authenticationInfo.newCounter });
+
+  const s = await getSettings(), now = new Date(), key = dayKey(now, s.timezone), ip = normalizeIP(req.ip);
+  const filter = { userId: req.user._id, attendanceDate: key };
+  let record;
+  if (a === 'in') {
+    record = await Attendance.create({ ...filter, checkIn: now, checkInIP: ip, ...await calculate(key, now, null, s, req.user) })
+      .catch(e => e.code === 11000 ? fail(409, 'Attendance already exists for today') : Promise.reject(e));
+  } else {
+    const open = await Attendance.findOne({ ...filter, checkIn: { $ne: null }, checkOut: null });
+    if (!open) fail(409, 'No open check-in for today');
+    record = await Attendance.findOneAndUpdate({ _id: open._id, checkOut: null },
+      { checkOut: now, checkOutIP: ip, ...await calculate(key, open.checkIn, now, s, req.user) }, { new: true });
+    if (!record) fail(409, 'Already checked out');
+  }
+  notifyAdmins(record);
+  res.json(record);
+});
+
+r.get('/today', async (req, res) => {
+  const s = await getSettings(), now = new Date();
+  res.json({
+    serverTime: now,
+    timezone: s.timezone,
+    wifi: checkBranchIP(req.user, s, req.ip),
+    record: await Attendance.findOne({ userId: req.user._id, attendanceDate: dayKey(now, s.timezone) })
+  });
+});
+r.get('/history', async (req, res) => res.json(await Attendance.find({ userId: req.user._id }).sort({ attendanceDate: -1 }).limit(366)));
+r.get('/holidays', async (req, res) => res.json(await Holiday.find().sort({ date: 1 })));
+export default r;

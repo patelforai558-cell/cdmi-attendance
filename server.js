@@ -1,0 +1,35 @@
+import 'dotenv/config';
+import http from 'node:http';
+import express from 'express';
+import mongoose from 'mongoose';
+import helmet from 'helmet';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import rateLimit from 'express-rate-limit';
+import cron from 'node-cron';
+import authRoutes from './routes/auth.js';
+import attendanceRoutes from './routes/attendance.js';
+import adminRoutes from './routes/admin.js';
+import { initSockets } from './sockets/index.js';
+import { processYesterday } from './services/attendance.js';
+
+for (const k of ['MONGO_URI', 'JWT_SECRET', 'CLIENT_ORIGIN', 'RP_ID']) if (!process.env[k]) throw new Error(`Missing ${k}`);
+const app = express();
+app.set('trust proxy', Number(process.env.TRUST_PROXY || 0));
+app.use(helmet(), cors({ origin: process.env.CLIENT_ORIGIN, credentials: true }), express.json({ limit: '50kb' }), cookieParser());
+app.use(rateLimit({ windowMs: 60e3, limit: 600 })); // generous: staff share one Wi-Fi IP
+app.use('/api/auth', authRoutes);
+app.use('/api/attendance', attendanceRoutes);
+app.use('/api/admin', adminRoutes);
+app.use((err, req, res, next) => {
+  const status = err.status || (err.code === 11000 ? 409 : ['ValidationError', 'CastError'].includes(err.name) ? 400 : 500);
+  if (status === 500) console.error(err);
+  res.status(status).json({ message: status === 500 ? 'Server error' : err.code === 11000 ? 'Already exists' : err.message });
+});
+await mongoose.connect(process.env.MONGO_URI);
+const server = http.createServer(app);
+initSockets(server);
+const daily = () => processYesterday().catch(console.error);
+cron.schedule('10 * * * *', daily);
+daily();
+server.listen(process.env.PORT || 5000, () => console.log('API running'));

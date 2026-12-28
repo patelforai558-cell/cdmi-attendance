@@ -1,0 +1,2 @@
+{"name":"attendance-backend","type":"module","scripts":{"start":"node server.js","dev":"node --watch server.js","seed":"node utils/seed.js"},
+"dependencies":{"@simplewebauthn/server":"^13.1.0","bcryptjs":"^3.0.2","cookie":"^1.0.2","cookie-parser":"^1.4.7","cors":"^2.8.5","dotenv":"^16.4.7","exceljs":"^4.4.0","express":"^5.1.0","express-rate-limit":"^7.5.0","helmet":"^8.1.0","jsonwebtoken":"^9.0.2","luxon":"^3.6.1","mongoose":"^8.14.0","node-cron":"^3.0.3","socket.io":"^4.8.1"}}
