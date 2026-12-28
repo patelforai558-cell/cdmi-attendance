@@ -7,9 +7,11 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import cron from 'node-cron';
+import bcrypt from 'bcryptjs';
 import authRoutes from './routes/auth.js';
 import attendanceRoutes from './routes/attendance.js';
 import adminRoutes from './routes/admin.js';
+import { User } from './models/index.js';
 import { initSockets } from './sockets/index.js';
 import { processYesterday } from './services/attendance.js';
 
@@ -28,6 +30,16 @@ app.use((err, req, res, next) => {
   res.status(status).json({ message: status === 500 ? 'Server error' : err.code === 11000 ? 'Already exists' : err.message });
 });
 await mongoose.connect(process.env.MONGO_URI);
+if (!await User.exists({ role: 'admin' }) && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD?.length >= 8) {
+  await User.create({
+    employeeId: 'ADMIN',
+    fullName: 'Administrator',
+    email: process.env.ADMIN_EMAIL.trim().toLowerCase(),
+    role: 'admin',
+    password: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12)
+  });
+  console.log('Admin account created automatically');
+}
 const server = http.createServer(app);
 initSockets(server);
 const daily = () => processYesterday().catch(console.error);
