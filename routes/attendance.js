@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import * as wa from '@simplewebauthn/server';
 import { User, Credential, Attendance, Holiday } from '../models/index.js';
-import { auth, wifiOnly, fail, normalizeIP, checkBranchIP } from '../middleware/index.js';
+import { auth, wifiOnly, fail, getClientIP, checkBranchIP } from '../middleware/index.js';
 import { getSettings, dayKey, calculate } from '../services/attendance.js';
 import { notifyAdmins } from '../sockets/index.js';
 
@@ -59,7 +59,7 @@ r.post('/punch/:action/verify', wifiOnly, async (req, res) => {
   if (!out.verified) fail(400, 'Verification failed');
   await c.updateOne({ counter: out.authenticationInfo.newCounter });
 
-  const s = await getSettings(), now = new Date(), key = dayKey(now, s.timezone), ip = normalizeIP(req.ip);
+  const s = await getSettings(), now = new Date(), key = dayKey(now, s.timezone), ip = getClientIP(req);
   const filter = { userId: req.user._id, attendanceDate: key };
   let record;
   if (a === 'in') {
@@ -81,7 +81,7 @@ r.get('/today', async (req, res) => {
   res.json({
     serverTime: now,
     timezone: s.timezone,
-    wifi: checkBranchIP(req.user, s, req.ip),
+    wifi: checkBranchIP(req.user, s, getClientIP(req)),
     record: await Attendance.findOne({ userId: req.user._id, attendanceDate: dayKey(now, s.timezone) })
   });
 });

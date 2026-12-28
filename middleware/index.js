@@ -10,14 +10,42 @@ export async function userFromToken(token) {
     return await User.findOne({ _id: id, tokenVersion: v, isActive: true });
   } catch { return null; }
 }
+export const normalizeIP = ip => String(ip || '').trim().replace(/^::ffff:/, '').toLowerCase();
+export const validIP = ip => net.isIP(normalizeIP(ip)) > 0;
+export function isPrivateIP(raw) {
+  const ip = normalizeIP(raw);
+  if (!ip) return true;
+  if (ip === '::1' || ip === 'localhost') return true;
+  if (ip.startsWith('10.') || ip.startsWith('127.') || ip.startsWith('169.254.') || ip.startsWith('192.168.')) return true;
+  const m172 = ip.match(/^172\.(\d{1,3})\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
+  return false;
+}
+export function getClientIP(req) {
+  const primary = normalizeIP(req.ip);
+  // If Express stopped at a private proxy hop (e.g. Render's 10.28.x.x internal LB),
+  // walk X-Forwarded-For from right to left and stop at the first public IP.
+  if (isPrivateIP(primary)) {
+    const xff = String(req.headers['x-forwarded-for'] || '')
+      .split(',').map(normalizeIP).filter(Boolean).reverse();
+    const firstPublic = xff.find(addr => validIP(addr) && !isPrivateIP(addr));
+    if (firstPublic) return firstPublic;
+  }
+  return primary;
+}
+export function extractToken(req) {
+  const cookieToken = req?.cookies?.token;
+  if (cookieToken) return cookieToken;
+  const header = String(req?.headers?.authorization || '');
+  return header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+}
 export const auth = role => async (req, res, next) => {
-  req.user = await userFromToken(req.cookies.token);
+  req.user = await userFromToken(extractToken(req));
   if (!req.user) fail(401, 'Please log in');
   if (role && req.user.role !== role) fail(403, 'Not allowed');
   next();
 };
-export const normalizeIP = ip => String(ip).trim().replace(/^::ffff:/, '').toLowerCase();
-export const validIP = ip => net.isIP(normalizeIP(ip)) > 0;
 export function checkBranchIP(user, settings, rawIP) {
   const ip = normalizeIP(rawIP);
   if (user?.branch) {
@@ -58,8 +86,7 @@ export function checkBranchIP(user, settings, rawIP) {
 }
 export async function wifiOnly(req, res, next) {
   const settings = await getSettings();
-  // req.ip honours X-Forwarded-For only for the proxy hops set in TRUST_PROXY
-  const status = checkBranchIP(req.user, settings, req.ip);
+  const status = checkBranchIP(req.user, settings, getClientIP(req));
   if (!status.authorized) fail(403, status.message);
   next();
 }

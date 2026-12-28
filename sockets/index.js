@@ -5,7 +5,8 @@ let io;
 export function initSockets(server) {
   io = new Server(server, { cors: { origin: String(process.env.CLIENT_ORIGIN || '').replace(/\/+$/, ''), credentials: true } });
   io.use(async (socket, next) => {
-    const user = await userFromToken(parse(socket.handshake.headers.cookie || '').token);
+    const token = parse(socket.handshake.headers.cookie || '').token || socket.handshake.auth?.token;
+    const user = await userFromToken(token);
     if (user?.role !== 'admin') return next(new Error('Not allowed'));
     socket.join('admins');
     setTimeout(() => socket.disconnect(true), 15 * 60e3).unref(); // forces re-authentication
