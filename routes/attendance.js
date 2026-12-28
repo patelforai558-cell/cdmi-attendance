@@ -8,7 +8,7 @@ import { notifyAdmins } from '../sockets/index.js';
 const r = Router();
 r.use(auth('employee'));
 const rpID = () => process.env.RP_ID;
-const expected = c => ({ expectedChallenge: c, expectedOrigin: process.env.CLIENT_ORIGIN, expectedRPID: rpID(), requireUserVerification: true });
+const expected = c => ({ expectedChallenge: c, expectedOrigin: String(process.env.CLIENT_ORIGIN || '').replace(/\/+$/, ''), expectedRPID: rpID(), requireUserVerification: true });
 const save = (user, value, action) => User.updateOne({ _id: user._id }, { challenge: { value, action, expires: new Date(Date.now() + 120000) } });
 // Atomic read-and-delete: each challenge works once
 async function take(user, action) {

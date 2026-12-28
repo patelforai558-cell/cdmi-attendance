@@ -14,9 +14,10 @@ import { initSockets } from './sockets/index.js';
 import { processYesterday } from './services/attendance.js';
 
 for (const k of ['MONGO_URI', 'JWT_SECRET', 'CLIENT_ORIGIN', 'RP_ID']) if (!process.env[k]) throw new Error(`Missing ${k}`);
+const clientOrigin = process.env.CLIENT_ORIGIN.replace(/\/+$/, '');
 const app = express();
 app.set('trust proxy', Number(process.env.TRUST_PROXY || 0));
-app.use(helmet(), cors({ origin: process.env.CLIENT_ORIGIN, credentials: true }), express.json({ limit: '50kb' }), cookieParser());
+app.use(helmet(), cors({ origin: clientOrigin, credentials: true }), express.json({ limit: '50kb' }), cookieParser());
 app.use(rateLimit({ windowMs: 60e3, limit: 600 })); // generous: staff share one Wi-Fi IP
 app.use('/api/auth', authRoutes);
 app.use('/api/attendance', attendanceRoutes);

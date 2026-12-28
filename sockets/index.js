@@ -3,7 +3,7 @@ import { parse } from 'cookie';
 import { userFromToken } from '../middleware/index.js';
 let io;
 export function initSockets(server) {
-  io = new Server(server, { cors: { origin: process.env.CLIENT_ORIGIN, credentials: true } });
+  io = new Server(server, { cors: { origin: String(process.env.CLIENT_ORIGIN || '').replace(/\/+$/, ''), credentials: true } });
   io.use(async (socket, next) => {
     const user = await userFromToken(parse(socket.handshake.headers.cookie || '').token);
     if (user?.role !== 'admin') return next(new Error('Not allowed'));
