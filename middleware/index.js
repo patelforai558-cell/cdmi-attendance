@@ -45,10 +45,10 @@ export function extractToken(req) {
   const header = String(req?.headers?.authorization || '');
   return header.startsWith('Bearer ') ? header.slice(7).trim() : null;
 }
-export const auth = role => async (req, res, next) => {
+export const auth = (...roles) => async (req, res, next) => {
   req.user = await userFromToken(extractToken(req));
   if (!req.user) fail(401, 'Please log in');
-  if (role && req.user.role !== role) fail(403, 'Not allowed');
+  if (roles.length && !roles.includes(req.user.role)) fail(403, 'Not allowed');
   next();
 };
 export function checkBranchIP(user, settings, rawIP) {
@@ -170,7 +170,7 @@ export function checkBranchLocation(user, settings, coords) {
       message: `Allow GPS location access to verify you are at ${user.branch} branch.`
     };
   }
-  const maxAccuracy = Math.max(radius * 2, 75);
+  const maxAccuracy = Math.max(radius * 2, Number(process.env.GPS_MAX_ACCURACY || 200));
   const roundedAcc = Math.round(coords.accuracy);
   const distance = Math.round(haversineMeters(coords.lat, coords.lng, entry.latitude, entry.longitude));
   if (coords.accuracy > maxAccuracy) {

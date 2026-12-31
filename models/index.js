@@ -19,10 +19,12 @@ export const User = model('User', new Schema({
   email: { ...req, unique: true, lowercase: true }, phone: str,
   password: { type: String, required: true, select: false },
   branch: str,
+  branches: { type: [String], default: [] },
+  canSendNotice: { type: Boolean, default: false },
   officeStartTime: hhmm('08:00'), officeEndTime: hhmm('20:00'),
   lastLoginIP: str, lastLoginAt: Date,
   lastLoginLocation: locationPoint,
-  role: { type: String, enum: ['admin', 'employee'], default: 'employee' },
+  role: { type: String, enum: ['superadmin', 'admin', 'employee'], default: 'employee' },
   isActive: { type: Boolean, default: true },
   tokenVersion: { type: Number, default: 0 },
   challenge: { value: String, action: String, expires: Date }
@@ -65,8 +67,14 @@ export const Settings = model('InstituteSettings', new Schema({
   weeklyOffDays: { type: [Number], default: [7] }, // 1=Mon ... 7=Sun
   timezone: { type: String, default: 'Asia/Kolkata' }
 }));
-export const Holiday = model('Holiday', new Schema({
-  title: req, date: { ...req, unique: true, match: /^\d{4}-\d{2}-\d{2}$/ }, description: str }));
+export const Notice = model('Notice', new Schema({
+  recipientId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  senderId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  title: req,
+  body: req,
+  readAt: Date
+}, { timestamps: true }));
+
 export const AuditLog = model('AuditLog', new Schema({
   adminId: ref, action: req, affectedUserId: { type: Schema.Types.ObjectId, ref: 'User' }, description: req
 }, { timestamps: true }));

@@ -11,6 +11,7 @@ import bcrypt from 'bcryptjs';
 import authRoutes from './routes/auth.js';
 import attendanceRoutes from './routes/attendance.js';
 import adminRoutes from './routes/admin.js';
+import noticeRoutes from './routes/notices.js';
 import { User } from './models/index.js';
 import { initSockets } from './sockets/index.js';
 import { processYesterday } from './services/attendance.js';
@@ -24,6 +25,7 @@ app.use(rateLimit({ windowMs: 60e3, limit: 600 })); // generous: staff share one
 app.use('/api/auth', authRoutes);
 app.use('/api/attendance', attendanceRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/notices', noticeRoutes);
 app.use((err, req, res, next) => {
   const status = err.status || (err.code === 11000 ? 409 : ['ValidationError', 'CastError'].includes(err.name) ? 400 : 500);
   if (status === 500) console.error(err);
@@ -33,15 +35,18 @@ app.use((err, req, res, next) => {
   });
 });
 await mongoose.connect(process.env.MONGO_URI);
-if (!await User.exists({ role: 'admin' }) && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD?.length >= 8) {
+// Upgrade existing seeded admin account (employeeId: 'ADMIN') to superadmin
+const upgraded = await User.updateMany({ employeeId: 'ADMIN', role: 'admin' }, { $set: { role: 'superadmin' } });
+if (upgraded.modifiedCount) console.log(`Upgraded ${upgraded.modifiedCount} existing admin account(s) to superadmin`);
+if (!await User.exists({ role: 'superadmin' }) && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD?.length >= 8) {
   await User.create({
     employeeId: 'ADMIN',
-    fullName: 'Administrator',
+    fullName: 'Super Administrator',
     email: process.env.ADMIN_EMAIL.trim().toLowerCase(),
-    role: 'admin',
+    role: 'superadmin',
     password: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12)
   });
-  console.log('Admin account created automatically');
+  console.log('Superadmin account created automatically');
 }
 const server = http.createServer(app);
 initSockets(server);

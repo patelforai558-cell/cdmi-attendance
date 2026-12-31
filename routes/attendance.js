@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import * as wa from '@simplewebauthn/server';
-import { User, Credential, Attendance, Holiday } from '../models/index.js';
+import { User, Credential, Attendance } from '../models/index.js';
 import { auth, branchLocationOnly, fail, getClientIP, coordsFromReq, checkBranchLocation, checkBranchIP } from '../middleware/index.js';
 import { getSettings, dayKey, calculate } from '../services/attendance.js';
 import { notifyAdmins } from '../sockets/index.js';
@@ -85,7 +85,7 @@ r.post('/punch/:action/verify', branchLocationOnly, async (req, res) => {
       }, { new: true });
     if (!record) fail(409, 'Already checked out');
   }
-  notifyAdmins(record);
+  notifyAdmins(record, req.user.branch);
   res.json(record);
 });
 
@@ -102,5 +102,4 @@ r.get('/today', async (req, res) => {
   });
 });
 r.get('/history', async (req, res) => res.json(await Attendance.find({ userId: req.user._id }).sort({ attendanceDate: -1 }).limit(366)));
-r.get('/holidays', async (req, res) => res.json(await Holiday.find().sort({ date: 1 })));
 export default r;

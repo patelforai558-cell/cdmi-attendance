@@ -12,7 +12,15 @@ const cookie = () => ({
   sameSite: process.env.COOKIE_SAMESITE || (process.env.NODE_ENV === 'production' ? 'none' : 'strict'),
   secure: process.env.NODE_ENV === 'production'
 });
-r.post('/login', rateLimit({ windowMs: 15 * 60e3, limit: 10, skipSuccessfulRequests: true }), async (req, res) => {
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60e3,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (req, res) => res.statusCode < 400 || res.statusCode === 403,
+  keyGenerator: req => `${getClientIP(req)}:${String(req.body?.email || '').trim().toLowerCase()}`,
+  message: { message: 'Too many failed login attempts. Please wait a few minutes and try again.' }
+});
+r.post('/login', loginLimiter, async (req, res) => {
   const user = await User.findOne({ email: String(req.body.email || '').trim().toLowerCase() }).select('+password');
   if (!user?.isActive || !(await bcrypt.compare(String(req.body.password), user.password))) fail(401, 'Invalid login');
   const loginIP = getClientIP(req);

@@ -2,20 +2,33 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import ExcelJS from 'exceljs';
 import { DateTime, IANAZone } from 'luxon';
-import { User, Credential, Attendance, Holiday, AuditLog } from '../models/index.js';
+import { User, Credential, Attendance, AuditLog } from '../models/index.js';
 import { auth, fail, validIP } from '../middleware/index.js';
 import { getSettings, dayKey, calculate } from '../services/attendance.js';
 import { notifyAdmins } from '../sockets/index.js';
 
 const r = Router();
-r.use(auth('admin'));
+r.use(auth('superadmin', 'admin'));
+const superOnly = auth('superadmin');
+const isSuper = req => req.user.role === 'superadmin';
+const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const branchRegex = b => new RegExp(`^${esc(b)}$`, 'i');
+const adminBranches = u => {
+  const arr = Array.isArray(u?.branches) && u.branches.length
+    ? u.branches
+    : u?.branch ? [u.branch] : [];
+  return [...new Set(arr.map(b => String(b).trim()).filter(Boolean))];
+};
 const pick = (body, keys) => Object.fromEntries(keys.filter(k => body[k] !== undefined).map(k => [k, body[k]]));
-const fields = ['employeeId', 'fullName', 'email', 'phone', 'branch', 'officeStartTime', 'officeEndTime'];
+const fields = ['employeeId', 'fullName', 'email', 'phone', 'branch', 'branches', 'canSendNotice', 'officeStartTime', 'officeEndTime', 'role'];
 const log = (req, action, affectedUserId, description) => AuditLog.create({ adminId: req.user._id, action, affectedUserId, description });
 const hash = p => String(p || '').length >= 8 ? bcrypt.hash(String(p), 12) : fail(400, 'Password needs 8+ characters');
+const findAccount = async id => await User.findById(id) || fail(404, 'Account not found');
 const employee = async id => await User.findOne({ _id: id, role: 'employee' }) || fail(404, 'Employee not found');
-async function nextEmployeeId(branch) {
-  const prefix = (branch ? String(branch).replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() : 'EMP') || 'EMP';
+async function nextEmployeeId(branch, role = 'employee') {
+  const prefix = role === 'superadmin'
+    ? 'SUP'
+    : (branch ? String(branch).replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() : role === 'admin' ? 'ADM' : 'EMP') || 'EMP';
   const existing = await User.find({ employeeId: new RegExp(`^${prefix}-\\d+$`) }).select('employeeId').lean();
   let max = 0;
   for (const u of existing) {
@@ -27,30 +40,86 @@ async function nextEmployeeId(branch) {
 
 r.get('/employees', async (req, res) => {
   const ids = new Set((await Credential.distinct('userId')).map(String));
-  res.json((await User.find({ role: 'employee' })).map(u => ({ ...u.toObject(), challenge: undefined, biometricRegistered: ids.has(u.id) })));
+  const allowed = adminBranches(req.user);
+  const filter = isSuper(req)
+    ? {}
+    : { role: 'employee', branch: allowed.length ? { $in: allowed.map(branchRegex) } : '__none__' };
+  const users = await User.find(filter).sort({ createdAt: -1 });
+  res.json(users.map(u => ({ ...u.toObject(), challenge: undefined, biometricRegistered: ids.has(u.id) })));
 });
-r.post('/employees', async (req, res) => {
+r.post('/employees', superOnly, async (req, res) => {
   const data = pick(req.body, fields);
-  if (!String(data.employeeId || '').trim()) data.employeeId = await nextEmployeeId(data.branch);
+  const role = ['superadmin', 'admin', 'employee'].includes(data.role) ? data.role : 'employee';
+  data.role = role;
+  if (role === 'admin') {
+    const rawList = Array.isArray(data.branches) ? data.branches : (data.branch ? [data.branch] : []);
+    const cleanBranches = [...new Set(rawList.map(b => String(b).trim()).filter(Boolean))];
+    if (!cleanBranches.length) fail(400, 'Select at least one branch for Admin accounts');
+    data.branches = cleanBranches;
+    data.branch = cleanBranches[0];
+    data.canSendNotice = Boolean(data.canSendNotice);
+  } else if (role === 'employee') {
+    if (!String(data.branch || '').trim()) fail(400, 'Branch is required for Employee accounts');
+    data.branch = String(data.branch).trim();
+    data.branches = [];
+    data.canSendNotice = false;
+  } else {
+    delete data.branch;
+    data.branches = [];
+    data.canSendNotice = false;
+  }
+  if (!String(data.employeeId || '').trim()) data.employeeId = await nextEmployeeId(data.branch, role);
   const u = await User.create({ ...data, password: await hash(req.body.password) });
-  await log(req, 'CREATE_EMPLOYEE', u._id, `${u.employeeId}${u.branch ? ` (${u.branch})` : ''}`);
+  await log(req, 'CREATE_EMPLOYEE', u._id, `${u.employeeId} [${u.role}]${(u.branches?.length ? u.branches.join(',') : u.branch) ? ` (${u.branches?.length ? u.branches.join(', ') : u.branch})` : ''}`);
   res.status(201).json({ id: u.id, employeeId: u.employeeId });
 });
-r.patch('/employees/:id', async (req, res) => {
-  const u = await employee(req.params.id);
+r.patch('/employees/:id', superOnly, async (req, res) => {
+  const u = await findAccount(req.params.id);
   const changes = pick(req.body, [...fields, 'isActive']);
+  if (u.id === req.user.id) {
+    if (changes.isActive === false) fail(400, 'You cannot deactivate your own account');
+    if (changes.role && changes.role !== 'superadmin') fail(400, 'You cannot remove your own superadmin role');
+  }
+  if (changes.role !== undefined && !['superadmin', 'admin', 'employee'].includes(changes.role)) {
+    fail(400, 'Invalid role');
+  }
+  const effectiveRole = changes.role ?? u.role;
+  if (effectiveRole === 'admin') {
+    if (changes.branches !== undefined || changes.branch !== undefined || changes.role === 'admin') {
+      const rawList = Array.isArray(changes.branches)
+        ? changes.branches
+        : changes.branch
+          ? [changes.branch]
+          : adminBranches(u);
+      const cleanBranches = [...new Set(rawList.map(b => String(b).trim()).filter(Boolean))];
+      if (!cleanBranches.length) fail(400, 'Select at least one branch for Admin accounts');
+      changes.branches = cleanBranches;
+      changes.branch = cleanBranches[0];
+    }
+    if (changes.canSendNotice !== undefined) changes.canSendNotice = Boolean(changes.canSendNotice);
+  } else if (effectiveRole === 'employee') {
+    const effectiveBranch = String(changes.branch !== undefined ? changes.branch : (u.branch || '')).trim();
+    if (!effectiveBranch) fail(400, 'Branch is required for Employee accounts');
+    changes.branch = effectiveBranch;
+    changes.branches = [];
+    changes.canSendNotice = false;
+  } else {
+    changes.branch = undefined;
+    changes.branches = [];
+    changes.canSendNotice = false;
+  }
   await u.set(changes).save();
   await log(req, 'UPDATE_EMPLOYEE', u._id, JSON.stringify(changes));
   res.json({ ok: true });
 });
-r.post('/employees/:id/reset-password', async (req, res) => {
-  const u = await employee(req.params.id);
+r.post('/employees/:id/reset-password', superOnly, async (req, res) => {
+  const u = await findAccount(req.params.id);
   await u.set({ password: await hash(req.body.password), tokenVersion: u.tokenVersion + 1 }).save();
   await log(req, 'RESET_PASSWORD', u._id, 'Password reset');
   res.json({ ok: true });
 });
-r.delete('/employees/:id/passkey', async (req, res) => {
-  const u = await employee(req.params.id);
+r.delete('/employees/:id/passkey', superOnly, async (req, res) => {
+  const u = await findAccount(req.params.id);
   await Credential.deleteMany({ userId: u._id });
   await log(req, 'RESET_PASSKEY', u._id, 'Passkey removed');
   res.json({ ok: true });
@@ -58,7 +127,11 @@ r.delete('/employees/:id/passkey', async (req, res) => {
 
 r.get('/dashboard', async (req, res) => {
   const s = await getSettings();
-  const users = await User.find({ role: 'employee', isActive: true }).select('fullName employeeId branch');
+  const allowed = adminBranches(req.user);
+  const userFilter = isSuper(req)
+    ? { role: 'employee', isActive: true }
+    : { role: 'employee', isActive: true, branch: allowed.length ? { $in: allowed.map(branchRegex) } : '__none__' };
+  const users = await User.find(userFilter).select('fullName employeeId branch');
   const records = await Attendance.find({ userId: { $in: users.map(u => u._id) }, attendanceDate: dayKey(new Date(), s.timezone) });
   const inOffice = records.filter(x => x.checkIn && !x.checkOut).length;
   const attended = records.filter(x => x.checkIn).length;
@@ -67,23 +140,38 @@ r.get('/dashboard', async (req, res) => {
 });
 
 // Use from = to for daily, or a 7-day / month range; userId for one person; branch for one branch
-async function report(q) {
+async function report(q, reqUser) {
   const filter = { attendanceDate: { $gte: String(q.from || ''), $lte: String(q.to || '9999') } };
+  const isSuperUser = reqUser.role === 'superadmin';
+  const allowed = adminBranches(reqUser);
+  const allowedLower = new Set(allowed.map(b => b.toLowerCase()));
+  const requestedBranch = String(q.branch || '').trim();
   if (q.userId) {
-    filter.userId = String(q.userId);
-  } else if (q.branch) {
-    const branchUsers = await User.find({ role: 'employee', branch: String(q.branch) }).select('_id');
+    const target = await User.findOne({ _id: String(q.userId), role: 'employee' }).select('_id branch');
+    if (!target) return [];
+    if (!isSuperUser && !allowedLower.has(String(target.branch || '').toLowerCase())) return [];
+    filter.userId = target._id;
+  } else if (isSuperUser) {
+    if (requestedBranch) {
+      const branchUsers = await User.find({ role: 'employee', branch: branchRegex(requestedBranch) }).select('_id');
+      filter.userId = { $in: branchUsers.map(u => u._id) };
+    }
+  } else {
+    if (!allowed.length) return [];
+    if (requestedBranch && !allowedLower.has(requestedBranch.toLowerCase())) return [];
+    const targets = requestedBranch ? [requestedBranch] : allowed;
+    const branchUsers = await User.find({ role: 'employee', branch: { $in: targets.map(branchRegex) } }).select('_id');
     filter.userId = { $in: branchUsers.map(u => u._id) };
   }
   return Attendance.find(filter).populate('userId', 'employeeId fullName branch').sort({ attendanceDate: 1 });
 }
-r.get('/attendance', async (req, res) => res.json(await report(req.query)));
+r.get('/attendance', async (req, res) => res.json(await report(req.query, req.user)));
 r.get('/attendance/export', async (req, res) => {
   const s = await getSettings();
   const time = d => d ? DateTime.fromJSDate(d, { zone: s.timezone }).toFormat('HH:mm') : '';
   const book = new ExcelJS.Workbook(), sheet = book.addWorksheet('Attendance');
   sheet.addRow(['Date', 'Employee ID', 'Name', 'Branch', 'In', 'Out', 'Minutes', 'Late', 'Early', 'Overtime', 'Status']);
-  for (const x of await report(req.query)) sheet.addRow([x.attendanceDate, x.userId?.employeeId, x.userId?.fullName, x.userId?.branch || '',
+  for (const x of await report(req.query, req.user)) sheet.addRow([x.attendanceDate, x.userId?.employeeId, x.userId?.fullName, x.userId?.branch || '',
     time(x.checkIn), time(x.checkOut), x.totalWorkingMinutes, x.lateMinutes, x.earlyDepartureMinutes, x.overtimeMinutes, x.status]);
   res.attachment('attendance.xlsx');
   await book.xlsx.write(res);
@@ -92,6 +180,10 @@ r.get('/attendance/export', async (req, res) => {
 r.put('/attendance/correct', async (req, res) => {
   const { userId, date, reason } = req.body;
   const u = await employee(userId), s = await getSettings();
+  const allowedLower = new Set(adminBranches(req.user).map(b => b.toLowerCase()));
+  if (!isSuper(req) && !allowedLower.has(String(u.branch || '').toLowerCase())) {
+    fail(403, 'You can only correct attendance for employees in your assigned branch(es)');
+  }
   const checkIn = new Date(req.body.checkIn), checkOut = new Date(req.body.checkOut);
   if (!String(reason || '').trim() || !(checkOut > checkIn) || dayKey(checkIn, s.timezone) !== date || checkOut > new Date())
     fail(400, 'Give a reason and valid past times on that date');
@@ -100,7 +192,7 @@ r.put('/attendance/correct', async (req, res) => {
   const record = await Attendance.findOneAndUpdate(filter,
     { checkIn, checkOut, ...await calculate(date, checkIn, checkOut, s, u) }, { upsert: true, new: true });
   await log(req, 'CORRECT_ATTENDANCE', u._id, JSON.stringify({ reason, before, after: record }));
-  notifyAdmins(record);
+  notifyAdmins(record, u.branch);
   res.json(record);
 });
 
@@ -143,8 +235,8 @@ async function listBranches() {
   });
 }
 
-r.get('/branches', async (req, res) => res.json(await listBranches()));
-r.post('/branches', async (req, res) => {
+r.get('/branches', superOnly, async (req, res) => res.json(await listBranches()));
+r.post('/branches', superOnly, async (req, res) => {
   const branch = String(req.body.branch || '').trim();
   if (!branch) fail(400, 'Branch name is required');
   const { latitude, longitude, radius } = parseBranchGeo(req.body);
@@ -157,7 +249,7 @@ r.post('/branches', async (req, res) => {
   await log(req, 'ADD_BRANCH', undefined, JSON.stringify({ branch, latitude, longitude, radius }));
   res.status(201).json(await listBranches());
 });
-r.put('/branches/:name', async (req, res) => {
+r.put('/branches/:name', superOnly, async (req, res) => {
   const currentName = String(req.params.name || '').trim();
   const s = await getSettings();
   const idx = (s.branchIPs || []).findIndex(b => String(b.branch).trim().toLowerCase() === currentName.toLowerCase());
@@ -178,12 +270,13 @@ r.put('/branches/:name', async (req, res) => {
   s.markModified('branchIPs');
   await s.save();
   if (nextBranch !== oldBranch) {
-    await User.updateMany({ role: 'employee', branch: oldBranch }, { branch: nextBranch });
+    await User.updateMany({ branch: oldBranch }, { branch: nextBranch });
+    await User.updateMany({ branches: oldBranch }, { $set: { 'branches.$[el]': nextBranch } }, { arrayFilters: [{ el: oldBranch }] });
   }
   await log(req, 'UPDATE_BRANCH', undefined, JSON.stringify({ from: oldBranch, to: nextBranch, latitude, longitude, radius }));
   res.json(await listBranches());
 });
-r.delete('/branches/:name', async (req, res) => {
+r.delete('/branches/:name', superOnly, async (req, res) => {
   const target = String(req.params.name || '').trim().toLowerCase();
   const s = await getSettings();
   const idx = (s.branchIPs || []).findIndex(b => String(b.branch).trim().toLowerCase() === target);
@@ -196,7 +289,7 @@ r.delete('/branches/:name', async (req, res) => {
 });
 
 r.get('/settings', async (req, res) => res.json(await getSettings()));
-r.put('/settings', async (req, res) => {
+r.put('/settings', superOnly, async (req, res) => {
   const changes = pick(req.body, ['authorizedIPs', 'branchIPs', 'officeStartTime', 'officeEndTime', 'gracePeriod',
     'requiredWorkingMinutes', 'halfDayWorkingMinutes', 'weeklyOffDays', 'timezone']);
   if (changes.authorizedIPs && !(Array.isArray(changes.authorizedIPs) && changes.authorizedIPs.every(validIP))) fail(400, 'Invalid IP address');
@@ -219,16 +312,5 @@ r.put('/settings', async (req, res) => {
   await s.set(changes).save();
   await log(req, 'UPDATE_SETTINGS', undefined, JSON.stringify(changes));
   res.json(s);
-});
-r.get('/holidays', async (req, res) => res.json(await Holiday.find().sort({ date: 1 })));
-r.post('/holidays', async (req, res) => {
-  const h = await Holiday.create(pick(req.body, ['title', 'date', 'description']));
-  await log(req, 'ADD_HOLIDAY', undefined, h.date);
-  res.status(201).json(h);
-});
-r.delete('/holidays/:id', async (req, res) => {
-  await Holiday.findByIdAndDelete(req.params.id);
-  await log(req, 'DELETE_HOLIDAY', undefined, req.params.id);
-  res.json({ ok: true });
 });
 export default r;

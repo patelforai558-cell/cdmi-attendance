@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { Settings, Attendance, User, Holiday, DEFAULT_BRANCHES } from '../models/index.js';
+import { Settings, Attendance, User, DEFAULT_BRANCHES } from '../models/index.js';
 
 export async function getSettings() {
   const s = await Settings.findOneAndUpdate({}, {}, { upsert: true, new: true, setDefaultsOnInsert: true });
@@ -13,7 +13,7 @@ export const dayKey = (date, zone) => DateTime.fromJSDate(date, { zone }).toISOD
 const at = (key, time, zone) => DateTime.fromISO(`${key}T${time}`, { zone });
 const minutes = (a, b) => Math.max(0, Math.floor((a - b) / 60000));
 export async function isOff(key, s) {
-  return s.weeklyOffDays.includes(DateTime.fromISO(key).weekday) || !!(await Holiday.exists({ date: key }));
+  return s.weeklyOffDays.includes(DateTime.fromISO(key).weekday);
 }
 export async function calculate(key, checkIn, checkOut, s, user = null) {
   const off = await isOff(key, s);
