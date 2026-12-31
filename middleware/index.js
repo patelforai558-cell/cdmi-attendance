@@ -89,6 +89,138 @@ export function checkBranchIP(user, settings, rawIP) {
       : 'Connect to the institute Wi-Fi (and turn off any VPN) to mark attendance'
   };
 }
+export function haversineMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = d => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function parseCoords(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try { obj = JSON.parse(raw); } catch { return null; }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const lat = Number(obj.lat ?? obj.latitude);
+  const lng = Number(obj.lng ?? obj.lon ?? obj.longitude);
+  const accuracy = obj.accuracy !== undefined && obj.accuracy !== null && obj.accuracy !== ''
+    ? Number(obj.accuracy)
+    : 0;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return null;
+  }
+  if (!Number.isFinite(accuracy) || accuracy < 0) return null;
+  return { lat, lng, accuracy };
+}
+
+export function coordsFromReq(req) {
+  if (req.body?.location) return parseCoords(req.body.location);
+  if (req.headers?.['x-location']) return parseCoords(req.headers['x-location']);
+  if (req.query?.lat !== undefined && req.query?.lng !== undefined) {
+    return parseCoords({ lat: req.query.lat, lng: req.query.lng, accuracy: req.query.accuracy });
+  }
+  return null;
+}
+
+export function hasBranchCoords(entry) {
+  return (
+    entry &&
+    typeof entry.latitude === 'number' &&
+    typeof entry.longitude === 'number' &&
+    Number.isFinite(entry.latitude) &&
+    Number.isFinite(entry.longitude)
+  );
+}
+
+export function checkBranchLocation(user, settings, coords) {
+  if (!user?.branch) {
+    return {
+      branch: null,
+      mode: 'legacy-ip',
+      configured: false,
+      authorized: false,
+      message: 'No branch assigned. Contact your administrator.'
+    };
+  }
+  const target = String(user.branch).trim().toLowerCase();
+  const entry = (settings.branchIPs || []).find(b => String(b.branch).trim().toLowerCase() === target);
+  if (!hasBranchCoords(entry)) {
+    return {
+      branch: user.branch,
+      mode: 'location',
+      configured: false,
+      authorized: false,
+      message: `No GPS location is configured for the ${user.branch} branch. Contact your administrator.`
+    };
+  }
+  const radius = Number(entry.radius) >= 10 ? Number(entry.radius) : 30;
+  if (!coords) {
+    return {
+      branch: user.branch,
+      mode: 'location',
+      configured: true,
+      authorized: false,
+      needsLocation: true,
+      radius,
+      message: `Allow GPS location access to verify you are at ${user.branch} branch.`
+    };
+  }
+  const maxAccuracy = Math.max(radius * 2, 75);
+  const roundedAcc = Math.round(coords.accuracy);
+  const distance = Math.round(haversineMeters(coords.lat, coords.lng, entry.latitude, entry.longitude));
+  if (coords.accuracy > maxAccuracy) {
+    return {
+      branch: user.branch,
+      mode: 'location',
+      configured: true,
+      authorized: false,
+      distance,
+      radius,
+      accuracy: roundedAcc,
+      message: `GPS accuracy is too weak (±${roundedAcc}m). Enable High Accuracy GPS or move near a window and try again.`
+    };
+  }
+  const authorized = distance <= radius;
+  return {
+    branch: user.branch,
+    mode: 'location',
+    configured: true,
+    authorized,
+    lat: coords.lat,
+    lng: coords.lng,
+    distance,
+    radius,
+    accuracy: roundedAcc,
+    message: authorized
+      ? `Verified inside ${user.branch} branch (${distance}m away · ±${roundedAcc}m)`
+      : `You are ${distance}m away from ${user.branch} branch (allowed: ${radius}m). Move inside the branch area.`
+  };
+}
+
+export async function branchLocationOnly(req, res, next) {
+  const settings = await getSettings();
+  if (req.user?.branch) {
+    const status = checkBranchLocation(req.user, settings, coordsFromReq(req));
+    if (!status.authorized) {
+      throw Object.assign(new Error(status.message), {
+        status: 403,
+        code: status.needsLocation ? 'LOCATION_REQUIRED' : 'OUT_OF_RANGE'
+      });
+    }
+    req.branchLocation = status;
+    return next();
+  }
+  // Legacy employees without a branch continue using IP verification
+  const status = checkBranchIP(req.user, settings, getClientIP(req));
+  if (!status.authorized) fail(403, status.message);
+  next();
+}
+
 export async function wifiOnly(req, res, next) {
   const settings = await getSettings();
   const status = checkBranchIP(req.user, settings, getClientIP(req));

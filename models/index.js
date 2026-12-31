@@ -7,6 +7,13 @@ const hhmm = d => ({ type: String, default: d, match: /^([01]\d|2[0-3]):[0-5]\d$
 
 export const DEFAULT_BRANCHES = ['Yogichock', 'Adajan', 'Katargam'];
 
+const locationPoint = new Schema({
+  lat: Number,
+  lng: Number,
+  accuracy: Number,
+  distance: Number
+}, { _id: false });
+
 export const User = model('User', new Schema({
   employeeId: { ...req, unique: true }, fullName: req,
   email: { ...req, unique: true, lowercase: true }, phone: str,
@@ -14,6 +21,7 @@ export const User = model('User', new Schema({
   branch: str,
   officeStartTime: hhmm('08:00'), officeEndTime: hhmm('20:00'),
   lastLoginIP: str, lastLoginAt: Date,
+  lastLoginLocation: locationPoint,
   role: { type: String, enum: ['admin', 'employee'], default: 'employee' },
   isActive: { type: Boolean, default: true },
   tokenVersion: { type: Number, default: 0 },
@@ -30,14 +38,18 @@ const attendance = new Schema({
   totalWorkingMinutes: { type: Number, default: 0 }, lateMinutes: { type: Number, default: 0 },
   earlyDepartureMinutes: { type: Number, default: 0 }, overtimeMinutes: { type: Number, default: 0 },
   status: { type: String, enum: ['present', 'full-day', 'half-day', 'absent', 'missed-checkout'] },
-  checkInIP: String, checkOutIP: String
+  checkInIP: String, checkOutIP: String,
+  checkInLocation: locationPoint, checkOutLocation: locationPoint
 }, { timestamps: true });
 attendance.index({ userId: 1, attendanceDate: 1 }, { unique: true });
 export const Attendance = model('Attendance', attendance);
 
 const branchIP = new Schema({
   branch: req,
-  ips: { type: [String], default: [] }
+  ips: { type: [String], default: [] },
+  latitude: { type: Number, min: -90, max: 90 },
+  longitude: { type: Number, min: -180, max: 180 },
+  radius: { type: Number, default: 30, min: 10, max: 1000 }
 }, { _id: false });
 
 export const Settings = model('InstituteSettings', new Schema({

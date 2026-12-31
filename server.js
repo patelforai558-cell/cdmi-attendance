@@ -27,7 +27,10 @@ app.use('/api/admin', adminRoutes);
 app.use((err, req, res, next) => {
   const status = err.status || (err.code === 11000 ? 409 : ['ValidationError', 'CastError'].includes(err.name) ? 400 : 500);
   if (status === 500) console.error(err);
-  res.status(status).json({ message: status === 500 ? 'Server error' : err.code === 11000 ? 'Already exists' : err.message });
+  res.status(status).json({
+    message: status === 500 ? 'Server error' : err.code === 11000 ? 'Already exists' : err.message,
+    ...(err.code && typeof err.code === 'string' ? { code: err.code } : {})
+  });
 });
 await mongoose.connect(process.env.MONGO_URI);
 if (!await User.exists({ role: 'admin' }) && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD?.length >= 8) {

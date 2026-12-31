@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import * as wa from '@simplewebauthn/server';
 import { User, Credential, Attendance, Holiday } from '../models/index.js';
-import { auth, wifiOnly, fail, getClientIP, checkBranchIP } from '../middleware/index.js';
+import { auth, branchLocationOnly, fail, getClientIP, coordsFromReq, checkBranchLocation, checkBranchIP } from '../middleware/index.js';
 import { getSettings, dayKey, calculate } from '../services/attendance.js';
 import { notifyAdmins } from '../sockets/index.js';
 
@@ -18,7 +18,7 @@ async function take(user, action) {
 }
 
 // The first passkey can be enrolled once; replacing it needs an admin reset
-r.post('/passkey/register/options', wifiOnly, async (req, res) => {
+r.post('/passkey/register/options', branchLocationOnly, async (req, res) => {
   if (await Credential.exists({ userId: req.user._id })) fail(409, 'Already registered; ask the admin to reset it');
   const options = await wa.generateRegistrationOptions({
     rpName: 'Attendance', rpID: rpID(), userName: req.user.email, userID: Buffer.from(req.user.id),
@@ -27,7 +27,7 @@ r.post('/passkey/register/options', wifiOnly, async (req, res) => {
   await save(req.user, options.challenge, 'register');
   res.json(options);
 });
-r.post('/passkey/register/verify', wifiOnly, async (req, res) => {
+r.post('/passkey/register/verify', branchLocationOnly, async (req, res) => {
   const challenge = await take(req.user, 'register');
   const out = await wa.verifyRegistrationResponse({ response: req.body, ...expected(challenge) }).catch(e => fail(400, e.message));
   if (!out.verified) fail(400, 'Verification failed');
@@ -39,7 +39,7 @@ r.post('/passkey/register/verify', wifiOnly, async (req, res) => {
 });
 
 const action = a => ['in', 'out'].includes(a) ? a : fail(404, 'Unknown action');
-r.post('/punch/:action/options', wifiOnly, async (req, res) => {
+r.post('/punch/:action/options', branchLocationOnly, async (req, res) => {
   const a = action(req.params.action);
   const creds = await Credential.find({ userId: req.user._id });
   if (!creds.length) fail(400, 'Register your passkey first');
@@ -48,7 +48,7 @@ r.post('/punch/:action/options', wifiOnly, async (req, res) => {
   await save(req.user, options.challenge, a);
   res.json(options);
 });
-r.post('/punch/:action/verify', wifiOnly, async (req, res) => {
+r.post('/punch/:action/verify', branchLocationOnly, async (req, res) => {
   const a = action(req.params.action);
   const challenge = await take(req.user, a);
   const c = await Credential.findOne({ userId: req.user._id, credentialID: String(req.body.id) });
@@ -60,16 +60,29 @@ r.post('/punch/:action/verify', wifiOnly, async (req, res) => {
   await c.updateOne({ counter: out.authenticationInfo.newCounter });
 
   const s = await getSettings(), now = new Date(), key = dayKey(now, s.timezone), ip = getClientIP(req);
+  const locPoint = req.branchLocation?.lat !== undefined
+    ? { lat: req.branchLocation.lat, lng: req.branchLocation.lng, accuracy: req.branchLocation.accuracy, distance: req.branchLocation.distance }
+    : undefined;
   const filter = { userId: req.user._id, attendanceDate: key };
   let record;
   if (a === 'in') {
-    record = await Attendance.create({ ...filter, checkIn: now, checkInIP: ip, ...await calculate(key, now, null, s, req.user) })
-      .catch(e => e.code === 11000 ? fail(409, 'Attendance already exists for today') : Promise.reject(e));
+    record = await Attendance.create({
+      ...filter,
+      checkIn: now,
+      checkInIP: ip,
+      ...(locPoint ? { checkInLocation: locPoint } : {}),
+      ...await calculate(key, now, null, s, req.user)
+    }).catch(e => e.code === 11000 ? fail(409, 'Attendance already exists for today') : Promise.reject(e));
   } else {
     const open = await Attendance.findOne({ ...filter, checkIn: { $ne: null }, checkOut: null });
     if (!open) fail(409, 'No open check-in for today');
     record = await Attendance.findOneAndUpdate({ _id: open._id, checkOut: null },
-      { checkOut: now, checkOutIP: ip, ...await calculate(key, open.checkIn, now, s, req.user) }, { new: true });
+      {
+        checkOut: now,
+        checkOutIP: ip,
+        ...(locPoint ? { checkOutLocation: locPoint } : {}),
+        ...await calculate(key, open.checkIn, now, s, req.user)
+      }, { new: true });
     if (!record) fail(409, 'Already checked out');
   }
   notifyAdmins(record);
@@ -78,10 +91,13 @@ r.post('/punch/:action/verify', wifiOnly, async (req, res) => {
 
 r.get('/today', async (req, res) => {
   const s = await getSettings(), now = new Date();
+  const loc = req.user?.branch
+    ? checkBranchLocation(req.user, s, coordsFromReq(req))
+    : checkBranchIP(req.user, s, getClientIP(req));
   res.json({
     serverTime: now,
     timezone: s.timezone,
-    wifi: checkBranchIP(req.user, s, getClientIP(req)),
+    location: loc,
     record: await Attendance.findOne({ userId: req.user._id, attendanceDate: dayKey(now, s.timezone) })
   });
 });

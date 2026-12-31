@@ -110,6 +110,18 @@ function parseIPList(input, branch) {
   if (!ips.every(validIP)) fail(400, `Invalid IP address${branch ? ` in ${branch} branch` : ''}`);
   return ips;
 }
+function parseBranchGeo(body, existing = {}) {
+  const latRaw = body.latitude !== undefined && body.latitude !== '' ? body.latitude : existing.latitude;
+  const lngRaw = body.longitude !== undefined && body.longitude !== '' ? body.longitude : existing.longitude;
+  const radiusRaw = body.radius !== undefined && body.radius !== '' ? body.radius : (existing.radius ?? 30);
+  const latitude = Number(latRaw);
+  const longitude = Number(lngRaw);
+  const radius = Math.round(Number(radiusRaw));
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) fail(400, 'Enter a valid latitude (-90 to 90)');
+  if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) fail(400, 'Enter a valid longitude (-180 to 180)');
+  if (!Number.isFinite(radius) || radius < 10 || radius > 1000) fail(400, 'Allowed radius must be between 10 and 1000 meters');
+  return { latitude, longitude, radius };
+}
 async function listBranches() {
   const s = await getSettings();
   const counts = await User.aggregate([
@@ -119,7 +131,15 @@ async function listBranches() {
   const map = Object.fromEntries(counts.map(c => [c._id, c]));
   return (s.branchIPs || []).map(b => {
     const stat = map[String(b.branch).toLowerCase()] || { total: 0, active: 0 };
-    return { branch: b.branch, ips: b.ips || [], employeeCount: stat.total, activeCount: stat.active };
+    return {
+      branch: b.branch,
+      latitude: b.latitude ?? null,
+      longitude: b.longitude ?? null,
+      radius: b.radius ?? 30,
+      ips: b.ips || [],
+      employeeCount: stat.total,
+      activeCount: stat.active
+    };
   });
 }
 
@@ -127,14 +147,14 @@ r.get('/branches', async (req, res) => res.json(await listBranches()));
 r.post('/branches', async (req, res) => {
   const branch = String(req.body.branch || '').trim();
   if (!branch) fail(400, 'Branch name is required');
-  const ips = parseIPList(req.body.ips, branch);
-  if (!ips.length) fail(400, 'Enter at least one Wi-Fi IP address');
+  const { latitude, longitude, radius } = parseBranchGeo(req.body);
+  const ips = req.body.ips ? parseIPList(req.body.ips, branch) : [];
   const s = await getSettings();
   if ((s.branchIPs || []).some(b => String(b.branch).trim().toLowerCase() === branch.toLowerCase()))
     fail(409, `Branch "${branch}" already exists`);
-  s.branchIPs.push({ branch, ips });
+  s.branchIPs.push({ branch, latitude, longitude, radius, ips });
   await s.save();
-  await log(req, 'ADD_BRANCH', undefined, JSON.stringify({ branch, ips }));
+  await log(req, 'ADD_BRANCH', undefined, JSON.stringify({ branch, latitude, longitude, radius }));
   res.status(201).json(await listBranches());
 });
 r.put('/branches/:name', async (req, res) => {
@@ -148,16 +168,19 @@ r.put('/branches/:name', async (req, res) => {
   if (nextBranch.toLowerCase() !== oldBranch.toLowerCase() &&
       s.branchIPs.some((b, i) => i !== idx && String(b.branch).trim().toLowerCase() === nextBranch.toLowerCase()))
     fail(409, `Branch "${nextBranch}" already exists`);
-  const nextIPs = req.body.ips !== undefined ? parseIPList(req.body.ips, nextBranch) : s.branchIPs[idx].ips;
-  if (!nextIPs.length) fail(400, 'Enter at least one Wi-Fi IP address');
+  const { latitude, longitude, radius } = parseBranchGeo(req.body, s.branchIPs[idx]);
+  const nextIPs = req.body.ips !== undefined ? parseIPList(req.body.ips, nextBranch) : (s.branchIPs[idx].ips || []);
   s.branchIPs[idx].branch = nextBranch;
+  s.branchIPs[idx].latitude = latitude;
+  s.branchIPs[idx].longitude = longitude;
+  s.branchIPs[idx].radius = radius;
   s.branchIPs[idx].ips = nextIPs;
   s.markModified('branchIPs');
   await s.save();
   if (nextBranch !== oldBranch) {
     await User.updateMany({ role: 'employee', branch: oldBranch }, { branch: nextBranch });
   }
-  await log(req, 'UPDATE_BRANCH', undefined, JSON.stringify({ from: oldBranch, to: nextBranch, ips: nextIPs }));
+  await log(req, 'UPDATE_BRANCH', undefined, JSON.stringify({ from: oldBranch, to: nextBranch, latitude, longitude, radius }));
   res.json(await listBranches());
 });
 r.delete('/branches/:name', async (req, res) => {
