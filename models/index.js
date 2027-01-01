@@ -87,6 +87,21 @@ export const Leave = model('Leave', new Schema({
   seenBySuperAt: Date
 }, { timestamps: true }));
 
+export const Placement = model('Placement', new Schema({
+  studentName: req,
+  imageUrl: req,
+  imagePublicId: str,
+  companyName: req,
+  position: req,
+  packageAmount: req,
+  branch: req,
+  addedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true }
+}, { timestamps: true }));
+
+export const Position = model('Position', new Schema({
+  name: { ...req, unique: true }
+}, { timestamps: true }));
+
 export const AuditLog = model('AuditLog', new Schema({
   adminId: ref, action: req, affectedUserId: { type: Schema.Types.ObjectId, ref: 'User' }, description: req
 }, { timestamps: true }));

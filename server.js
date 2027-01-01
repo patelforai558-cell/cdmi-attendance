@@ -13,6 +13,8 @@ import attendanceRoutes from './routes/attendance.js';
 import adminRoutes from './routes/admin.js';
 import noticeRoutes from './routes/notices.js';
 import leaveRoutes from './routes/leaves.js';
+import placementRoutes from './routes/placements.js';
+import positionRoutes from './routes/positions.js';
 import { User } from './models/index.js';
 import { initSockets } from './sockets/index.js';
 import { processYesterday } from './services/attendance.js';
@@ -28,6 +30,8 @@ app.use('/api/attendance', attendanceRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/notices', noticeRoutes);
 app.use('/api/leaves', leaveRoutes);
+app.use('/api/placements', placementRoutes);
+app.use('/api/positions', positionRoutes);
 app.use((err, req, res, next) => {
   const status = err.status || (err.code === 11000 ? 409 : ['ValidationError', 'CastError'].includes(err.name) ? 400 : 500);
   if (status === 500) console.error(err);
