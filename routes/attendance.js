@@ -98,6 +98,7 @@ r.get('/today', async (req, res) => {
     serverTime: now,
     timezone: s.timezone,
     location: loc,
+    biometricRegistered: Boolean(await Credential.exists({ userId: req.user._id })),
     record: await Attendance.findOne({ userId: req.user._id, attendanceDate: dayKey(now, s.timezone) })
   });
 });

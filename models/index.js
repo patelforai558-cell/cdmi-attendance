@@ -75,6 +75,18 @@ export const Notice = model('Notice', new Schema({
   readAt: Date
 }, { timestamps: true }));
 
+export const Leave = model('Leave', new Schema({
+  userId: ref,
+  fromDate: { ...req, match: /^\d{4}-\d{2}-\d{2}$/ },
+  toDate: { ...req, match: /^\d{4}-\d{2}-\d{2}$/ },
+  reason: req,
+  status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+  reply: str,
+  repliedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  repliedAt: Date,
+  seenBySuperAt: Date
+}, { timestamps: true }));
+
 export const AuditLog = model('AuditLog', new Schema({
   adminId: ref, action: req, affectedUserId: { type: Schema.Types.ObjectId, ref: 'User' }, description: req
 }, { timestamps: true }));
