@@ -22,7 +22,7 @@ const adminBranches = u => {
 const pick = (body, keys) => Object.fromEntries(keys.filter(k => body[k] !== undefined).map(k => [k, body[k]]));
 const fields = ['employeeId', 'fullName', 'email', 'phone', 'branch', 'branches', 'canSendNotice', 'monthlySalary', 'officeStartTime', 'officeEndTime', 'role'];
 const log = (req, action, affectedUserId, description) => AuditLog.create({ adminId: req.user._id, action, affectedUserId, description });
-const hash = p => String(p || '').length >= 8 ? bcrypt.hash(String(p), 12) : fail(400, 'Password needs 8+ characters');
+const hash = p => String(p || '').length > 0 ? bcrypt.hash(String(p), 12) : fail(400, 'Password is required');
 const findAccount = async id => await User.findById(id) || fail(404, 'Account not found');
 const employee = async id => await User.findOne({ _id: id, role: 'employee' }) || fail(404, 'Employee not found');
 async function nextEmployeeId(branch, role = 'employee') {
