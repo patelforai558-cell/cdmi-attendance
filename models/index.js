@@ -21,6 +21,7 @@ export const User = model('User', new Schema({
   branch: str,
   branches: { type: [String], default: [] },
   canSendNotice: { type: Boolean, default: false },
+  monthlySalary: { type: Number, default: 0, min: 0 },
   officeStartTime: hhmm('08:00'), officeEndTime: hhmm('20:00'),
   lastLoginIP: str, lastLoginAt: Date,
   lastLoginLocation: locationPoint,
@@ -65,6 +66,7 @@ export const Settings = model('InstituteSettings', new Schema({
   requiredWorkingMinutes: { type: Number, default: 480, min: 1 },
   halfDayWorkingMinutes: { type: Number, default: 240, min: 1 },
   weeklyOffDays: { type: [Number], default: [7] }, // 1=Mon ... 7=Sun
+  paidHolidays: { type: [String], default: [] }, // YYYY-MM-DD official paid holidays
   timezone: { type: String, default: 'Asia/Kolkata' }
 }));
 export const Notice = model('Notice', new Schema({

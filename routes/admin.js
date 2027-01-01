@@ -20,7 +20,7 @@ const adminBranches = u => {
   return [...new Set(arr.map(b => String(b).trim()).filter(Boolean))];
 };
 const pick = (body, keys) => Object.fromEntries(keys.filter(k => body[k] !== undefined).map(k => [k, body[k]]));
-const fields = ['employeeId', 'fullName', 'email', 'phone', 'branch', 'branches', 'canSendNotice', 'officeStartTime', 'officeEndTime', 'role'];
+const fields = ['employeeId', 'fullName', 'email', 'phone', 'branch', 'branches', 'canSendNotice', 'monthlySalary', 'officeStartTime', 'officeEndTime', 'role'];
 const log = (req, action, affectedUserId, description) => AuditLog.create({ adminId: req.user._id, action, affectedUserId, description });
 const hash = p => String(p || '').length >= 8 ? bcrypt.hash(String(p), 12) : fail(400, 'Password needs 8+ characters');
 const findAccount = async id => await User.findById(id) || fail(404, 'Account not found');
@@ -69,6 +69,11 @@ r.post('/employees', superOnly, async (req, res) => {
     data.canSendNotice = false;
   }
   if (!String(data.employeeId || '').trim()) data.employeeId = await nextEmployeeId(data.branch, role);
+  if (data.monthlySalary !== undefined) {
+    const sal = Number(data.monthlySalary);
+    if (!Number.isFinite(sal) || sal < 0) fail(400, 'Enter a valid monthly salary');
+    data.monthlySalary = Math.round(sal);
+  }
   const u = await User.create({ ...data, password: await hash(req.body.password) });
   await log(req, 'CREATE_EMPLOYEE', u._id, `${u.employeeId} [${u.role}]${(u.branches?.length ? u.branches.join(',') : u.branch) ? ` (${u.branches?.length ? u.branches.join(', ') : u.branch})` : ''}`);
   res.status(201).json({ id: u.id, employeeId: u.employeeId });
@@ -108,6 +113,11 @@ r.patch('/employees/:id', superOnly, async (req, res) => {
     changes.branches = [];
     changes.canSendNotice = false;
   }
+  if (changes.monthlySalary !== undefined) {
+    const sal = Number(changes.monthlySalary);
+    if (!Number.isFinite(sal) || sal < 0) fail(400, 'Enter a valid monthly salary');
+    changes.monthlySalary = Math.round(sal);
+  }
   await u.set(changes).save();
   await log(req, 'UPDATE_EMPLOYEE', u._id, JSON.stringify(changes));
   res.json({ ok: true });
@@ -132,10 +142,11 @@ r.get('/dashboard', async (req, res) => {
     ? { role: 'employee', isActive: true }
     : { role: 'employee', isActive: true, branch: allowed.length ? { $in: allowed.map(branchRegex) } : '__none__' };
   const users = await User.find(userFilter).select('fullName employeeId branch');
-  const records = await Attendance.find({ userId: { $in: users.map(u => u._id) }, attendanceDate: dayKey(new Date(), s.timezone) });
+  const todayKey = dayKey(new Date(), s.timezone);
+  const records = await Attendance.find({ userId: { $in: users.map(u => u._id) }, attendanceDate: todayKey });
   const inOffice = records.filter(x => x.checkIn && !x.checkOut).length;
   const attended = records.filter(x => x.checkIn).length;
-  res.json({ total: users.length, present: inOffice, checkedOut: attended - inOffice, absentOrNotYetIn: users.length - attended,
+  res.json({ today: todayKey, total: users.length, present: inOffice, checkedOut: attended - inOffice, absentOrNotYetIn: users.length - attended,
     late: records.filter(x => x.lateMinutes > 0).length, users, records });
 });
 
