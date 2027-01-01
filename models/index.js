@@ -8,6 +8,7 @@ const hhmm = d => ({ type: String, default: d, match: /^([01]\d|2[0-3]):[0-5]\d$
 export const DEFAULT_BRANCHES = ['Yogichock', 'Adajan', 'Katargam'];
 
 const locationPoint = new Schema({
+  name: String,
   lat: Number,
   lng: Number,
   accuracy: Number,
@@ -69,13 +70,19 @@ export const Settings = model('InstituteSettings', new Schema({
   paidHolidays: { type: [String], default: [] }, // YYYY-MM-DD official paid holidays
   timezone: { type: String, default: 'Asia/Kolkata' }
 }));
-export const Notice = model('Notice', new Schema({
+const noticeSchema = new Schema({
   recipientId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   senderId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   title: req,
   body: req,
+  quickNoticeDate: { type: String, trim: true }, // YYYY-MM-DD for daily Live Dashboard quick notices
   readAt: Date
-}, { timestamps: true }));
+}, { timestamps: true });
+noticeSchema.index(
+  { recipientId: 1, quickNoticeDate: 1 },
+  { unique: true, partialFilterExpression: { quickNoticeDate: { $type: 'string' } } }
+);
+export const Notice = model('Notice', noticeSchema);
 
 export const Leave = model('Leave', new Schema({
   userId: ref,

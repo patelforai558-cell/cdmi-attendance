@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import ExcelJS from 'exceljs';
 import { DateTime, IANAZone } from 'luxon';
-import { User, Credential, Attendance, AuditLog } from '../models/index.js';
+import { User, Credential, Attendance, Notice, AuditLog } from '../models/index.js';
 import { auth, fail, validIP } from '../middleware/index.js';
 import { getSettings, dayKey, calculate } from '../services/attendance.js';
 import { notifyAdmins } from '../sockets/index.js';
@@ -143,11 +143,24 @@ r.get('/dashboard', async (req, res) => {
     : { role: 'employee', isActive: true, branch: allowed.length ? { $in: allowed.map(branchRegex) } : '__none__' };
   const users = await User.find(userFilter).select('fullName employeeId branch');
   const todayKey = dayKey(new Date(), s.timezone);
-  const records = await Attendance.find({ userId: { $in: users.map(u => u._id) }, attendanceDate: todayKey });
+  const userIds = users.map(u => u._id);
+  const todayStart = DateTime.now().setZone(s.timezone).startOf('day').toJSDate();
+  const todayEnd = DateTime.now().setZone(s.timezone).endOf('day').toJSDate();
+  const [records, sentTodayNotices] = await Promise.all([
+    Attendance.find({ userId: { $in: userIds }, attendanceDate: todayKey }),
+    Notice.find({
+      recipientId: { $in: userIds },
+      $or: [
+        { quickNoticeDate: todayKey },
+        { createdAt: { $gte: todayStart, $lte: todayEnd }, title: /^(Punch-In Left Reminder|Late Arrival Notice)\s*\(/i }
+      ]
+    }).select('recipientId')
+  ]);
+  const sentNoticeUserIds = [...new Set(sentTodayNotices.map(n => String(n.recipientId)))];
   const inOffice = records.filter(x => x.checkIn && !x.checkOut).length;
   const attended = records.filter(x => x.checkIn).length;
   res.json({ today: todayKey, total: users.length, present: inOffice, checkedOut: attended - inOffice, absentOrNotYetIn: users.length - attended,
-    late: records.filter(x => x.lateMinutes > 0).length, users, records });
+    late: records.filter(x => x.lateMinutes > 0).length, sentNoticeUserIds, users, records });
 });
 
 // Use from = to for daily, or a 7-day / month range; userId for one person; branch for one branch

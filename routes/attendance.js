@@ -17,6 +17,31 @@ async function take(user, action) {
   return old.challenge.value;
 }
 
+// Reverse-geocode the employee's actual punch GPS coordinates (never the branch coordinates)
+async function resolveLocationName(lat, lng) {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'CDMI-Attendance-System/1.0' },
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!res.ok) return '';
+    const data = await res.json();
+    const addr = data?.address || {};
+    const parts = [
+      addr.amenity || addr.building || addr.road,
+      addr.neighbourhood || addr.suburb || addr.quarter || addr.residential || addr.village,
+      addr.city || addr.town || addr.county || addr.state_district
+    ].filter(Boolean);
+    const unique = [...new Set(parts.map(p => String(p).trim()))];
+    if (unique.length) return unique.slice(0, 3).join(', ');
+    if (data?.display_name) return String(data.display_name).split(',').slice(0, 3).map(p => p.trim()).filter(Boolean).join(', ');
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 // The first passkey can be enrolled once; replacing it needs an admin reset
 r.post('/passkey/register/options', branchLocationOnly, async (req, res) => {
   if (await Credential.exists({ userId: req.user._id })) fail(409, 'Already registered; ask the admin to reset it');
@@ -60,8 +85,17 @@ r.post('/punch/:action/verify', branchLocationOnly, async (req, res) => {
   await c.updateOne({ counter: out.authenticationInfo.newCounter });
 
   const s = await getSettings(), now = new Date(), key = dayKey(now, s.timezone), ip = getClientIP(req);
+  const resolvedName = req.branchLocation?.lat !== undefined
+    ? await resolveLocationName(req.branchLocation.lat, req.branchLocation.lng)
+    : '';
   const locPoint = req.branchLocation?.lat !== undefined
-    ? { lat: req.branchLocation.lat, lng: req.branchLocation.lng, accuracy: req.branchLocation.accuracy, distance: req.branchLocation.distance }
+    ? {
+        ...(resolvedName ? { name: resolvedName } : {}),
+        lat: req.branchLocation.lat,
+        lng: req.branchLocation.lng,
+        accuracy: req.branchLocation.accuracy,
+        distance: req.branchLocation.distance
+      }
     : undefined;
   const filter = { userId: req.user._id, attendanceDate: key };
   let record;

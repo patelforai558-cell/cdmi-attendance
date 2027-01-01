@@ -1,6 +1,10 @@
 import { Router } from 'express';
+import { DateTime } from 'luxon';
 import { Notice, User, AuditLog } from '../models/index.js';
 import { auth, fail } from '../middleware/index.js';
+import { getSettings, dayKey } from '../services/attendance.js';
+
+const QUICK_NOTICE_TITLE_RE = /^(Punch-In Left Reminder|Late Arrival Notice)\s*\(/i;
 
 const r = Router();
 r.use(auth());
@@ -54,12 +58,38 @@ r.post('/', auth('superadmin', 'admin'), async (req, res) => {
       fail(403, 'You can only send notices to employees in your assigned branch(es)');
     }
   }
-  const notice = await Notice.create({
-    recipientId: recipient._id,
-    senderId: req.user._id,
-    title,
-    body
-  });
+  const isQuickNotice = Boolean(req.body.quickNotice);
+  let quickNoticeDate;
+  if (isQuickNotice) {
+    const s = await getSettings();
+    const todayKey = dayKey(new Date(), s.timezone);
+    const todayStart = DateTime.now().setZone(s.timezone).startOf('day').toJSDate();
+    const todayEnd = DateTime.now().setZone(s.timezone).endOf('day').toJSDate();
+    const alreadySent = await Notice.findOne({
+      recipientId: recipient._id,
+      $or: [
+        { quickNoticeDate: todayKey },
+        { createdAt: { $gte: todayStart, $lte: todayEnd }, title: QUICK_NOTICE_TITLE_RE }
+      ]
+    }).select('_id');
+    if (alreadySent) fail(409, `Message already sent today to ${recipient.fullName}. You can send again tomorrow.`);
+    quickNoticeDate = todayKey;
+  }
+  let notice;
+  try {
+    notice = await Notice.create({
+      recipientId: recipient._id,
+      senderId: req.user._id,
+      title,
+      body,
+      ...(quickNoticeDate ? { quickNoticeDate } : {})
+    });
+  } catch (err) {
+    if (err?.code === 11000 && quickNoticeDate) {
+      fail(409, `Message already sent today to ${recipient.fullName}. You can send again tomorrow.`);
+    }
+    throw err;
+  }
   await AuditLog.create({
     adminId: req.user._id,
     action: 'SEND_NOTICE',
