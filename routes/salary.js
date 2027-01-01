@@ -99,6 +99,7 @@ export function computeEmployeeSalary(user, records, approvedLeaves, month, holi
   let halfDays = 0;
   let absentDays = 0;
   let missedCheckouts = 0;
+  const missedCheckoutDates = [];
   let presentToday = 0;
   let lateMinutes = 0;
   let earlyMinutes = 0;
@@ -129,13 +130,19 @@ export function computeEmployeeSalary(user, records, approvedLeaves, month, holi
     } else if (rec.status === 'absent') {
       if (!isSunday && !leaveDates.has(rec.attendanceDate)) absentDays++;
     } else if (rec.status === 'missed-checkout') {
-      if (!isSunday && !leaveDates.has(rec.attendanceDate)) missedCheckouts++;
+      if (!isSunday && !leaveDates.has(rec.attendanceDate)) {
+        missedCheckouts++;
+        missedCheckoutDates.push(rec.attendanceDate);
+      }
     }
   }
 
+  missedCheckoutDates.sort();
   const leaveDays = leaveDates.size;
   const absentTotalDays = absentDays + missedCheckouts;
 
+  const pureAbsentDeduction = absentDays * perDaySalary;
+  const missedCheckoutDeduction = missedCheckouts * perDaySalary;
   const absentDeduction = absentTotalDays * perDaySalary;
   const halfDayDeduction = halfDays * 0.5 * perDaySalary;
   const leaveDeduction = leaveDays * perDaySalary;
@@ -168,10 +175,13 @@ export function computeEmployeeSalary(user, records, approvedLeaves, month, holi
     halfDays,
     absentDays,
     missedCheckouts,
+    missedCheckoutDates,
     leaveDays,
     totalWorkingMinutes,
     lateMinutes,
     earlyMinutes,
+    pureAbsentDeduction: round2(pureAbsentDeduction),
+    missedCheckoutDeduction: round2(missedCheckoutDeduction),
     absentDeduction: round2(absentDeduction),
     halfDayDeduction: round2(halfDayDeduction),
     leaveDeduction: round2(leaveDeduction),
@@ -277,17 +287,17 @@ r.get('/export', async (req, res) => {
   const sheet = book.addWorksheet(`Salary ${month}`);
   sheet.addRow([
     'Employee ID', 'Name', 'Branch', 'Monthly Salary', 'Month Days', 'Sundays', 'Working Days', 'Official Holidays (Paid)', 'Per Day Rate',
-    'Full Days', 'Half Days', 'Absent', 'Approved Leave',
+    'Full Days', 'Half Days', 'Absent', 'Missed Punch Out', 'Missed Out Dates', 'Approved Leave',
     'Late (min)',
-    'Absent Deduction', 'Half-Day Deduction', 'Leave Deduction', 'Late Deduction',
+    'Absent Deduction', 'Missed Out Deduction', 'Half-Day Deduction', 'Leave Deduction', 'Late Deduction',
     'Total Deductions', 'Net Salary'
   ]);
   for (const x of rows) {
     sheet.addRow([
       x.employeeId, x.fullName, x.branch, x.monthlySalary, x.daysInMonth, x.sundaysInMonth, x.workingDays, x.holidayCount, x.perDaySalary,
-      x.fullDays + x.presentToday, x.halfDays, x.absentDays + x.missedCheckouts, x.leaveDays,
+      x.fullDays + x.presentToday, x.halfDays, x.absentDays, x.missedCheckouts, x.missedCheckoutDates.join(', '), x.leaveDays,
       x.lateMinutes,
-      x.absentDeduction, x.halfDayDeduction, x.leaveDeduction, x.lateDeduction,
+      x.pureAbsentDeduction, x.missedCheckoutDeduction, x.halfDayDeduction, x.leaveDeduction, x.lateDeduction,
       x.totalDeductions, x.netSalary
     ]);
   }
