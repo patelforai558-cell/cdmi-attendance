@@ -41,7 +41,8 @@ export async function processYesterday() {
   const key = day.toISODate();
   await Attendance.updateMany({ attendanceDate: { $lte: key }, status: 'present', checkOut: null }, { status: 'missed-checkout' });
   if (await isOff(key, s)) return;
-  const users = await User.find({ role: 'employee', isActive: true, createdAt: { $lte: day.endOf('day').toJSDate() } });
+  // Skip the day an account was created; absent marking starts the next calendar day
+  const users = await User.find({ role: 'employee', isActive: true, createdAt: { $lt: day.startOf('day').toJSDate() } });
   for (const u of users) await Attendance.updateOne({ userId: u._id, attendanceDate: key },
     { $setOnInsert: { status: 'absent' } }, { upsert: true });
 }

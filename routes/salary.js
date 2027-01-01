@@ -81,10 +81,13 @@ function leaveDatesInMonth(leaves, month, holidaySet = new Set()) {
   return dates;
 }
 
-export function computeEmployeeSalary(user, records, approvedLeaves, month, holidayList = []) {
+export function computeEmployeeSalary(user, records, approvedLeaves, month, holidayList = [], timezone = 'Asia/Kolkata') {
   const { daysInMonth, sundaysInMonth, workingDays } = getMonthWorkingDays(month);
   const holidays = normalizeMonthHolidays(holidayList, month);
   const holidaySet = new Set(holidays);
+  const createdDateKey = user?.createdAt
+    ? DateTime.fromJSDate(new Date(user.createdAt), { zone: timezone }).toISODate()
+    : null;
   const monthlySalary = Math.max(0, Number(user.monthlySalary) || 0);
   const perDaySalary = monthlySalary / workingDays;
 
@@ -111,6 +114,7 @@ export function computeEmployeeSalary(user, records, approvedLeaves, month, holi
 
     const isSunday = DateTime.fromISO(rec.attendanceDate).weekday === 7;
     const isHoliday = holidaySet.has(rec.attendanceDate);
+    const isCreatedDay = Boolean(createdDateKey && rec.attendanceDate === createdDateKey);
 
     // Official paid holiday: zero deduction (absent, missed-checkout, half-day, or late)
     if (isHoliday) {
@@ -128,9 +132,9 @@ export function computeEmployeeSalary(user, records, approvedLeaves, month, holi
     } else if (rec.status === 'half-day') {
       halfDays++;
     } else if (rec.status === 'absent') {
-      if (!isSunday && !leaveDates.has(rec.attendanceDate)) absentDays++;
+      if (!isSunday && !isCreatedDay && !leaveDates.has(rec.attendanceDate)) absentDays++;
     } else if (rec.status === 'missed-checkout') {
-      if (!isSunday && !leaveDates.has(rec.attendanceDate)) {
+      if (!isSunday && !isCreatedDay && !leaveDates.has(rec.attendanceDate)) {
         missedCheckouts++;
         missedCheckoutDates.push(rec.attendanceDate);
       }
@@ -195,10 +199,12 @@ async function buildPayroll(reqUser, month, requestedBranch) {
   const userFilter = { role: 'employee' };
   if (requestedBranch) userFilter.branch = branchRegex(requestedBranch);
 
-  const [users, holidays] = await Promise.all([
+  const [users, settings] = await Promise.all([
     User.find(userFilter).sort({ fullName: 1 }),
-    getHolidaysForMonth(month)
+    getSettings()
   ]);
+  const holidays = normalizeMonthHolidays(settings.paidHolidays || [], month);
+  const tz = settings.timezone || 'Asia/Kolkata';
   if (!users.length) return { rows: [], holidays };
   const userIds = users.map(u => u._id);
 
@@ -234,7 +240,7 @@ async function buildPayroll(reqUser, month, requestedBranch) {
   return {
     holidays,
     rows: users.map(u =>
-      computeEmployeeSalary(u, recMap.get(String(u._id)) || [], lvMap.get(String(u._id)) || [], month, holidays)
+      computeEmployeeSalary(u, recMap.get(String(u._id)) || [], lvMap.get(String(u._id)) || [], month, holidays, tz)
     )
   };
 }
