@@ -43,7 +43,7 @@ async function resolveLocationName(lat, lng) {
 }
 
 // The first passkey can be enrolled once; replacing it needs an admin reset
-r.post('/passkey/register/options', branchLocationOnly, async (req, res) => {
+r.post('/passkey/register/options', async (req, res) => {
   if (await Credential.exists({ userId: req.user._id })) fail(409, 'Already registered; ask the admin to reset it');
   const options = await wa.generateRegistrationOptions({
     rpName: 'Attendance', rpID: rpID(), userName: req.user.email, userID: Buffer.from(req.user.id),
@@ -52,7 +52,7 @@ r.post('/passkey/register/options', branchLocationOnly, async (req, res) => {
   await save(req.user, options.challenge, 'register');
   res.json(options);
 });
-r.post('/passkey/register/verify', branchLocationOnly, async (req, res) => {
+r.post('/passkey/register/verify', async (req, res) => {
   const challenge = await take(req.user, 'register');
   const out = await wa.verifyRegistrationResponse({ response: req.body, ...expected(challenge) }).catch(e => fail(400, e.message));
   if (!out.verified) fail(400, 'Verification failed');
