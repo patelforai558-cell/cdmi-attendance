@@ -38,4 +38,41 @@ r.post('/login', loginLimiter, async (req, res) => {
 });
 r.post('/logout', (req, res) => res.clearCookie('token', cookie()).json({ ok: true }));
 r.get('/me', auth(), (req, res) => { const { challenge, ...user } = req.user.toObject(); res.json(user); });
+
+// Self-service profile update: strictly limited to fullName, email, phone, and optional password
+r.put('/me', auth(), async (req, res) => {
+  const fullName = String(req.body?.fullName ?? '').trim();
+  const email = String(req.body?.email ?? '').trim().toLowerCase();
+  const phone = String(req.body?.phone ?? '').trim();
+  const rawPassword = req.body?.password !== undefined && req.body?.password !== null
+    ? String(req.body.password)
+    : '';
+
+  if (!fullName) fail(400, 'Name is required');
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email address');
+
+  const existing = await User.findOne({ email, _id: { $ne: req.user._id } }).select('_id');
+  if (existing) fail(409, 'Email address is already in use');
+
+  const updates = { fullName, email, phone };
+  if (rawPassword.length > 0) {
+    updates.password = await bcrypt.hash(rawPassword, 12);
+  }
+
+  let updated;
+  try {
+    updated = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: updates },
+      { new: true, runValidators: true }
+    );
+  } catch (err) {
+    if (err?.code === 11000) fail(409, 'Email address is already in use');
+    throw err;
+  }
+  if (!updated) fail(404, 'Account not found');
+  const { challenge, password, ...safeUser } = updated.toObject();
+  res.json(safeUser);
+});
+
 export default r;
